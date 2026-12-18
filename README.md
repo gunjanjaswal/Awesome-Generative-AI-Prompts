@@ -11,7 +11,7 @@
 
 **No clicking through files. No fluff. Just copy, customize, and create.**
 
-[🔍 Search Prompts](#-browse-prompts) • [💻 Get CLI Tool](#-developer-tools) • [🌟 Submit Prompt](https://github.com/gunjanjaswal/Awesome-Generative-AI-Prompts/issues/new?template=submit-prompt.yml) • [📖 Guide](#-prompt-engineering-tips)
+[🔍 Search Prompts](#-browse-prompts) • [💻 Get CLI Tool](#%EF%B8%8F-developer-tools) • [🌟 Submit Prompt](https://github.com/gunjanjaswal/Awesome-Generative-AI-Prompts/issues/new?template=submit-prompt.yml) • [📖 Guide](#-prompt-engineering-tips)
 
 </div>
 
