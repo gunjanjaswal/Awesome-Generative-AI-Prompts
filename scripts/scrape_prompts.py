@@ -1,190 +1,215 @@
 #!/usr/bin/env python3
 """
-Automated prompt scraper that finds new high-quality prompts from various sources.
-Runs daily via GitHub Actions to keep the collection fresh.
+Daily prompt update.
+
+Pulls new prompts from the public-domain (CC0) prompts.csv in
+f/awesome-chatgpt-prompts, adds the ones this collection doesn't have yet to
+prompts.json, and refreshes the stats table and the "Latest Community Prompts"
+section of README.md. Nothing is written when there is nothing new, so the
+workflow only commits on days that actually bring new prompts.
 """
 
+import csv
+import io
 import json
 import re
-import requests
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Dict
 
-# File paths
-PROMPTS_FILE = Path(__file__).parent.parent / "prompts.json"
+import requests
 
-# Sources to scrape (add more as needed)
-SOURCES = {
-    "reddit": [
-        "https://www.reddit.com/r/ChatGPT/top/.json?t=week&limit=25",
-        "https://www.reddit.com/r/ClaudeAI/top/.json?t=week&limit=25",
-        "https://www.reddit.com/r/PromptEngineering/top/.json?t=week&limit=25",
-    ],
-    # Add more sources like Twitter, GitHub, etc.
+ROOT = Path(__file__).parent.parent
+PROMPTS_FILE = ROOT / "prompts.json"
+README_FILE = ROOT / "README.md"
+
+SOURCE_CSV = "https://raw.githubusercontent.com/f/awesome-chatgpt-prompts/main/prompts.csv"
+SOURCE_REPO = "https://github.com/f/awesome-chatgpt-prompts"
+MAX_NEW_PER_RUN = 10
+LATEST_IN_README = 15
+
+CATEGORY_LABELS = {
+    "coding": "💻 Coding & Development",
+    "content-creation": "✍️ Content Creation",
+    "business": "💼 Business & Professional",
+    "learning": "📚 Learning & Education",
+    "creative": "🎨 Creative & Storytelling",
+    "productivity": "⚡ Productivity & Planning",
+    "image-generation": "🖼️ Image Generation",
+    "general": "🧩 General",
 }
 
-def load_existing_prompts() -> Dict:
-    """Load existing prompts from JSON file."""
-    with open(PROMPTS_FILE, 'r', encoding='utf-8') as f:
-        return json.load(f)
-
-def save_prompts(data: Dict):
-    """Save prompts to JSON file."""
-    with open(PROMPTS_FILE, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-
-def scrape_reddit(url: str) -> List[Dict]:
-    """Scrape prompts from Reddit."""
-    headers = {'User-Agent': 'PromptScraper/1.0'}
-    prompts = []
-    
-    try:
-        response = requests.get(url, headers=headers, timeout=10)
-        if response.status_code != 200:
-            return prompts
-        
-        data = response.json()
-        
-        for post in data.get('data', {}).get('children', []):
-            post_data = post.get('data', {})
-            title = post_data.get('title', '')
-            selftext = post_data.get('selftext', '')
-            
-            # Look for prompts in title or text
-            # Simple heuristic: posts with "prompt" in title and good engagement
-            if 'prompt' in title.lower() and post_data.get('score', 0) > 50:
-                # Extract potential prompt
-                prompt_text = selftext if selftext else title
-                
-                # Basic quality check
-                if len(prompt_text) > 50 and len(prompt_text) < 2000:
-                    prompts.append({
-                        'text': prompt_text,
-                        'source': f"Reddit: {post_data.get('subreddit', 'unknown')}",
-                        'score': post_data.get('score', 0),
-                        'url': f"https://reddit.com{post_data.get('permalink', '')}"
-                    })
-    
-    except Exception as e:
-        print(f"Error scraping Reddit: {e}")
-    
-    return prompts
 
 def categorize_prompt(text: str) -> str:
-    """Automatically categorize a prompt based on keywords."""
-    text_lower = text.lower()
-    
-    if any(word in text_lower for word in ['code', 'function', 'debug', 'programming', 'developer']):
-        return 'coding'
-    elif any(word in text_lower for word in ['write', 'blog', 'article', 'content', 'copy']):
-        return 'content-creation'
-    elif any(word in text_lower for word in ['business', 'swot', 'strategy', 'marketing', 'email']):
-        return 'business'
-    elif any(word in text_lower for word in ['learn', 'explain', 'teach', 'study', 'education']):
-        return 'learning'
-    elif any(word in text_lower for word in ['story', 'creative', 'character', 'narrative']):
-        return 'creative'
-    elif any(word in text_lower for word in ['schedule', 'plan', 'organize', 'productivity']):
-        return 'productivity'
-    elif any(word in text_lower for word in ['image', 'photo', 'picture', 'dall-e', 'midjourney']):
-        return 'image-generation'
-    else:
-        return 'general'
+    """Pick a category from keywords in the prompt."""
+    t = text.lower()
+    if any(w in t for w in ["code", "function", "debug", "programming", "developer"]):
+        return "coding"
+    if any(w in t for w in ["write", "blog", "article", "content", "copy"]):
+        return "content-creation"
+    if any(w in t for w in ["business", "swot", "strategy", "marketing", "email"]):
+        return "business"
+    if any(w in t for w in ["learn", "explain", "teach", "study", "education"]):
+        return "learning"
+    if any(w in t for w in ["story", "creative", "character", "narrative"]):
+        return "creative"
+    if any(w in t for w in ["schedule", "plan", "organize", "productivity"]):
+        return "productivity"
+    if any(w in t for w in ["image", "photo", "picture", "dall-e", "midjourney"]):
+        return "image-generation"
+    return "general"
+
 
 def assess_difficulty(text: str) -> str:
-    """Assess prompt difficulty based on complexity."""
-    if len(text) > 500 or 'advanced' in text.lower() or 'expert' in text.lower():
-        return 'advanced'
-    elif len(text) > 200 or 'detailed' in text.lower():
-        return 'intermediate'
-    else:
-        return 'beginner'
+    if len(text) > 1200:
+        return "advanced"
+    if len(text) > 400:
+        return "intermediate"
+    return "beginner"
 
-def is_high_quality(prompt_candidate: Dict) -> bool:
-    """Check if a prompt candidate meets quality standards."""
-    text = prompt_candidate.get('text', '')
-    score = prompt_candidate.get('score', 0)
-    
-    # Quality criteria
-    if len(text) < 50:  # Too short
-        return False
-    if score < 50:  # Low engagement
-        return False
-    if not any(char in text for char in ['[', '{', 'TOPIC', 'SUBJECT']):  # No variables
-        # Allow if it's a complete, well-structured prompt
-        if len(text) < 100:
-            return False
-    
-    return True
 
-def main():
-    """Main scraping function."""
-    print("🔍 Starting automated prompt scraping...")
-    
-    # Load existing prompts
-    data = load_existing_prompts()
-    existing_prompts = {p['prompt']: p for p in data['prompts']}
-    new_prompts_added = 0
-    
-    # Scrape from all sources
-    all_candidates = []
-    
-    # Reddit
-    for url in SOURCES['reddit']:
-        print(f"Scraping: {url}")
-        candidates = scrape_reddit(url)
-        all_candidates.extend(candidates)
-    
-    # Filter and process candidates
-    for candidate in all_candidates:
-        if not is_high_quality(candidate):
+def fetch_source_rows() -> list:
+    response = requests.get(SOURCE_CSV, timeout=60)
+    response.raise_for_status()
+    csv.field_size_limit(10**8)
+    return list(csv.DictReader(io.StringIO(response.text)))
+
+
+def usable(row: dict) -> bool:
+    text = (row.get("prompt") or "").strip()
+    if (row.get("type") or "TEXT").upper() != "TEXT":
+        return False
+    if not 80 <= len(text) <= 4000:
+        return False
+    # skip prompts that are really links to someone's product or data feed
+    if re.search(r"https?://", text):
+        return False
+    return bool((row.get("act") or "").strip())
+
+
+def pick_new_rows(data: dict, rows: list) -> tuple:
+    """Rows added to the source since the last run, oldest first.
+
+    `source_watermark` remembers the last source row this collection has
+    looked at (by title, with its index as a fallback if the title moves).
+    The first run has no watermark and seeds with the newest prompts; after
+    that only rows below the watermark are new. A busy day upstream is spread
+    over several runs rather than skipped.
+    """
+    mark = data.get("source_watermark")
+    if mark is None:
+        candidates = [r for r in reversed(rows) if usable(r)][:MAX_NEW_PER_RUN]
+        return list(reversed(candidates)), len(rows) - 1
+    titles = [r["act"].strip() for r in rows]
+    start = titles.index(mark["title"]) + 1 if mark["title"] in titles else mark["index"] + 1
+    picked, last = [], start - 1
+    for i in range(start, len(rows)):
+        last = i
+        if usable(rows[i]):
+            picked.append(rows[i])
+            if len(picked) == MAX_NEW_PER_RUN:
+                break
+    return picked, last
+
+
+def add_new_prompts(data: dict, rows: list, today: str) -> int:
+    prompts = data["prompts"]
+    have_titles = {p.get("source_title") for p in prompts if p.get("source_title")}
+    have_texts = {p["prompt"].strip() for p in prompts}
+
+    new_rows, last = pick_new_rows(data, rows)
+    if rows and last >= 0:
+        data["source_watermark"] = {"title": rows[last]["act"].strip(), "index": last}
+    picked = []
+    for row in new_rows:
+        title, text = row["act"].strip(), row["prompt"].strip()
+        if title in have_titles or text in have_texts:
             continue
-        
-        prompt_text = candidate['text']
-        
-        # Check if already exists
-        if prompt_text in existing_prompts:
-            continue
-        
-        # Create new prompt entry
-        category = categorize_prompt(prompt_text)
-        difficulty = assess_difficulty(prompt_text)
-        
-        # Generate ID
-        category_prompts = [p for p in data['prompts'] if p['category'] == category]
-        next_id = len(category_prompts) + 1
-        
-        new_prompt = {
-            'id': f"{category}-{next_id:03d}",
-            'title': prompt_text[:50] + "..." if len(prompt_text) > 50 else prompt_text,
-            'prompt': prompt_text,
-            'description': f"Auto-discovered from {candidate['source']}",
-            'category': category,
-            'difficulty': difficulty,
-            'rating': 4.0,  # Default rating
-            'models': ['chatgpt', 'claude', 'gemini'],
-            'tags': [],
-            'use_cases': [],
-            'copy_count': 0,
-            'source': candidate.get('url', 'web'),
-            'date_added': datetime.now().strftime('%Y-%m-%d')
-        }
-        
-        data['prompts'].append(new_prompt)
-        new_prompts_added += 1
-        print(f"✅ Added: {new_prompt['title']}")
-    
-    # Update metadata
-    data['total_prompts'] = len(data['prompts'])
-    data['last_updated'] = datetime.now().strftime('%Y-%m-%d')
-    
-    # Save
-    save_prompts(data)
-    
-    print(f"\n🎉 Scraping complete!")
-    print(f"📊 New prompts added: {new_prompts_added}")
-    print(f"📊 Total prompts: {data['total_prompts']}")
+        picked.append(row)
+        have_titles.add(title)
+        have_texts.add(text)
+
+    next_n = sum(1 for p in prompts if p["id"].startswith("community-")) + 1
+    for row in picked:
+        text = row["prompt"].strip()
+        for_devs = (row.get("for_devs") or "").strip().upper() == "TRUE"
+        category = "coding" if for_devs else categorize_prompt(text)
+        contributor = (row.get("contributor") or "").strip()
+        prompts.append({
+            "id": f"community-{next_n:04d}",
+            "title": row["act"].strip(),
+            "prompt": text,
+            "description": "Community prompt from awesome-chatgpt-prompts (CC0)",
+            "category": category,
+            "difficulty": assess_difficulty(text),
+            "models": ["chatgpt", "claude", "gemini"],
+            "tags": [],
+            "contributor": contributor,
+            "source": SOURCE_REPO,
+            "source_title": row["act"].strip(),
+            "date_added": today,
+        })
+        data.setdefault("categories", {}).setdefault(category, CATEGORY_LABELS.get(category, category))
+        next_n += 1
+    return len(picked)
+
+
+def replace_between(text: str, start: str, end: str, body: str) -> str:
+    pattern = re.compile(re.escape(start) + r".*?" + re.escape(end), re.S)
+    if not pattern.search(text):
+        raise SystemExit(f"README is missing the {start} marker")
+    return pattern.sub(lambda _: f"{start}\n{body}\n{end}", text, count=1)
+
+
+def fence_for(text: str) -> str:
+    return "~~~~" if "```" in text else "```"
+
+
+def render_readme(data: dict) -> None:
+    readme = README_FILE.read_text(encoding="utf-8")
+    prompts = data["prompts"]
+    rated = [p["rating"] for p in prompts if isinstance(p.get("rating"), (int, float))]
+    updated = datetime.strptime(data["last_updated"], "%Y-%m-%d").strftime("%b %d, %Y")
+    stats = (
+        "| 📝 Total Prompts | 🗂️ Categories | ⭐ Curated Avg Rating | 🔄 Last Updated |\n"
+        "|:---:|:---:|:---:|:---:|\n"
+        f"| **{len(prompts)}** | **{len({p['category'] for p in prompts})}** | "
+        f"**{sum(rated) / len(rated):.1f}/5.0** | **{updated}** |"
+    )
+    readme = replace_between(readme, "<!-- STATS:START -->", "<!-- STATS:END -->", stats)
+
+    community = [p for p in prompts if p["id"].startswith("community-")]
+    latest = sorted(community, key=lambda p: (p["date_added"], p["id"]), reverse=True)[:LATEST_IN_README]
+    blocks = []
+    for p in latest:
+        by = f" | **By:** [@{p['contributor']}](https://github.com/{p['contributor']})" if p.get("contributor") else ""
+        fence = fence_for(p["prompt"])
+        blocks.append(
+            f"### {p['title']}\n"
+            f"**Category:** {CATEGORY_LABELS.get(p['category'], p['category'])} | "
+            f"**Added:** {p['date_added']}{by}\n\n"
+            "<details>\n<summary><b>📋 Click to view prompt</b></summary>\n\n"
+            f"{fence}\n{p['prompt']}\n{fence}\n\n</details>\n"
+        )
+    body = "\n".join(blocks) if blocks else "_New prompts will appear here after the next daily update._"
+    readme = replace_between(readme, "<!-- LATEST:START -->", "<!-- LATEST:END -->", body)
+    README_FILE.write_text(readme, encoding="utf-8")
+
+
+def main() -> None:
+    data = json.loads(PROMPTS_FILE.read_text(encoding="utf-8"))
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    before = json.dumps(data, sort_keys=True)
+    added = add_new_prompts(data, fetch_source_rows(), today)
+    if added:
+        data["total_prompts"] = len(data["prompts"])
+        data["last_updated"] = today
+    if json.dumps(data, sort_keys=True) != before:
+        PROMPTS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    render_readme(data)
+    print(f"New prompts added: {added}. Total: {len(data['prompts'])}.")
+
 
 if __name__ == "__main__":
     main()

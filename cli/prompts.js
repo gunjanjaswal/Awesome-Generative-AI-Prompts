@@ -50,7 +50,9 @@ function displayPrompt(prompt) {
     console.log(`\n${colors.bright}${colors.blue}${prompt.title}${colors.reset}`);
     console.log(`${colors.cyan}ID: ${prompt.id}${colors.reset}`);
     console.log(`${colors.yellow}Category: ${prompt.category} | Difficulty: ${prompt.difficulty}${colors.reset}`);
-    console.log(`${colors.green}Rating: ${'⭐'.repeat(Math.round(prompt.rating))} (${prompt.rating})${colors.reset}`);
+    if (typeof prompt.rating === 'number') {
+        console.log(`${colors.green}Rating: ${'⭐'.repeat(Math.round(prompt.rating))} (${prompt.rating})${colors.reset}`);
+    }
     console.log(`\n${prompt.description}`);
     console.log(`\n${colors.bright}Prompt:${colors.reset}`);
     console.log(prompt.prompt);
