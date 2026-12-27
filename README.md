@@ -1043,7 +1043,7 @@ If you find PromptVault helpful, consider supporting me on Ko-fi! Your support h
 - Inspired by the [Awesome](https://github.com/sindresorhus/awesome) lists
 - Daily community prompts come from [awesome-chatgpt-prompts](https://github.com/f/awesome-chatgpt-prompts), whose prompt data is dedicated to the public domain (CC0)
 - Built for developers, by developers
-- Created by [Gunjan Jaswaal](https://www.gunjanjaswal.me)
+- Created by [Gunjan Jaswal](https://www.gunjanjaswal.me)
 - Community-driven and open-source
 
 ---
